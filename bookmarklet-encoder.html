@@ -290,15 +290,53 @@
     <div class="logo">🔐</div>
     <div>
       <h1>Bookmarklet Encoder / Decoder</h1>
-      <p>Convert raw JS ↔ Base64 for safe JSON storage</p>
+      <p>Minify or beautify JS, then convert raw JS ↔ Base64 for safe JSON storage</p>
     </div>
   </header>
 
   <!-- Mode tabs -->
   <div class="tabs">
+    <button class="tab" id="tab-format" onclick="switchTab('format')">🧹 Format — Minify / Beautify</button>
     <button class="tab active" id="tab-encode" onclick="switchTab('encode')">⬆ Encode — JS → Base64</button>
     <button class="tab" id="tab-decode" onclick="switchTab('decode')">⬇ Decode — Base64 → JS</button>
     <button class="tab" id="tab-verify" onclick="switchTab('verify')">✔ Verify round-trip</button>
+  </div>
+
+  <!-- ─── FORMAT TAB ─── -->
+  <div id="panel-format" style="display:none">
+    <div class="card">
+      <div class="card-label"><span class="dot" style="background:var(--warn)"></span>Raw JavaScript — minify to compact it, or beautify to read it</div>
+      <textarea id="fmt-input" placeholder="Paste your javascript:(function(){...})(); here" oninput="onFmtInput()"></textarea>
+      <div class="stats" id="fmt-stats" style="display:none">
+        Chars: <b id="fmt-chars">0</b> &nbsp;|&nbsp; Bytes: <b id="fmt-bytes">0</b>
+      </div>
+      <div class="actions">
+        <button class="primary" onclick="doMinify()">🗜 Minify (compact)</button>
+        <button onclick="doBeautify()">🧾 Beautify (format)</button>
+        <button onclick="doSyntaxCheck()">🔎 Check syntax</button>
+        <button onclick="clearField('fmt-input','fmt-output'); document.getElementById('fmt-stats').style.display='none'; document.getElementById('fmt-result-stats').style.display='none'">✕ Clear</button>
+        <button onclick="pasteInto('fmt-input', onFmtInput)">📋 Paste</button>
+        <span class="badge hide" id="fmt-badge"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-label"><span class="dot" style="background:var(--success)"></span>Result</div>
+      <div class="output-box" id="fmt-output" style="max-height:320px">Result appears here…</div>
+      <div class="stats" id="fmt-result-stats" style="display:none">
+        Output chars: <b id="fmt-out-chars">0</b> &nbsp;|&nbsp; Change: <b id="fmt-out-delta">0%</b>
+      </div>
+      <div class="actions">
+        <button onclick="copyOut('fmt-output', this)">📋 Copy</button>
+        <button onclick="downloadTxt('fmt-output', 'bookmarklet-formatted.js')">💾 Save .js</button>
+        <button onclick="sendToEncode()">⇒ Send to Encode tab</button>
+      </div>
+    </div>
+
+    <div class="tip">
+      <strong>Minify</strong> strips comments and unnecessary whitespace to shrink code before Base64-encoding it. <strong>Beautify</strong> reformats compacted code with indentation so you can review or edit it.<br>
+      This is a lightweight, tokenizer-based formatter (not a full JS parser) — it handles typical bookmarklet code well, but always run <strong>Check syntax</strong> or the <strong>Verify</strong> tab afterward before shipping. Avoid relying on automatic-semicolon-insertion (e.g. a bare newline after <code>return</code>) — terminate statements with <code>;</code> explicitly for safest results.
+    </div>
   </div>
 
   <!-- ─── ENCODE TAB ─── -->
@@ -390,14 +428,17 @@
   </div>
 
   <footer>
-    Bookmarklet Encoder / Decoder &nbsp;·&nbsp; All processing happens locally in your browser — nothing is sent to any server.
+    Bookmarklet Encoder / Decoder &nbsp;·&nbsp; All processing happens locally in your browser — nothing is sent to any server.<br>
+    © <span id="copyright-year"></span> Your Name. All rights reserved.
   </footer>
 
 </div>
 <script>
+document.getElementById('copyright-year').textContent = new Date().getFullYear();
+
 /* ── Tab switching ── */
 function switchTab(name) {
-  ['encode','decode','verify'].forEach(function(t) {
+  ['format','encode','decode','verify'].forEach(function(t) {
     document.getElementById('panel-'+t).style.display = t === name ? '' : 'none';
     document.getElementById('tab-'+t).classList.toggle('active', t === name);
   });
@@ -409,6 +450,269 @@ function b64encode(str) {
 }
 function b64decode(str) {
   return decodeURIComponent(escape(atob(str.trim())));
+}
+
+/* ── Minify / Beautify engine ──
+   A lightweight tokenizer that is aware of strings, template literals,
+   regex literals and comments, so whitespace can be safely collapsed
+   or reflowed without corrupting code content. Not a full JS parser —
+   good for typical bookmarklet-sized scripts. */
+function tokenize(code) {
+  var tokens = [];
+  var i = 0, n = code.length;
+  var last = null;
+
+  var REGEX_PRECEDERS = ['return','typeof','instanceof','in','of','new','delete',
+    'void','throw','case','do','else','yield','await','if','while','for','switch'];
+
+  function prevAllowsRegex() {
+    if (!last) return true;
+    if (last.type === 'word') return REGEX_PRECEDERS.indexOf(last.value) !== -1;
+    if (last.type === 'punct') return last.value !== ')' && last.value !== ']';
+    return false;
+  }
+
+  while (i < n) {
+    var c = code[i];
+
+    if (/\s/.test(c)) {
+      var start = i;
+      while (i < n && /\s/.test(code[i])) i++;
+      tokens.push({ type: 'space', value: code.slice(start, i) });
+      continue;
+    }
+    if (c === '/' && code[i + 1] === '/') {
+      var start = i;
+      while (i < n && code[i] !== '\n') i++;
+      tokens.push({ type: 'comment', value: code.slice(start, i) });
+      continue;
+    }
+    if (c === '/' && code[i + 1] === '*') {
+      var start = i;
+      i += 2;
+      while (i < n && !(code[i] === '*' && code[i + 1] === '/')) i++;
+      i = Math.min(i + 2, n);
+      tokens.push({ type: 'comment', value: code.slice(start, i) });
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      var quote = c, start = i;
+      i++;
+      while (i < n && code[i] !== quote) { if (code[i] === '\\') i++; i++; }
+      i++;
+      var tok = { type: 'string', value: code.slice(start, Math.min(i, n)) };
+      tokens.push(tok); last = tok;
+      continue;
+    }
+    if (c === '`') {
+      var start = i, depth = 0;
+      i++;
+      while (i < n) {
+        if (code[i] === '\\') { i += 2; continue; }
+        if (code[i] === '`' && depth === 0) { i++; break; }
+        if (code[i] === '$' && code[i + 1] === '{') { depth++; i += 2; continue; }
+        if (code[i] === '}' && depth > 0) { depth--; i++; continue; }
+        i++;
+      }
+      var tok = { type: 'template', value: code.slice(start, i) };
+      tokens.push(tok); last = tok;
+      continue;
+    }
+    if (c === '/' && prevAllowsRegex()) {
+      var start = i, inClass = false, ok = true;
+      i++;
+      while (i < n) {
+        if (code[i] === '\\') { i += 2; continue; }
+        if (code[i] === '[') { inClass = true; i++; continue; }
+        if (code[i] === ']') { inClass = false; i++; continue; }
+        if (code[i] === '/' && !inClass) { i++; break; }
+        if (code[i] === '\n') { ok = false; break; }
+        i++;
+      }
+      if (ok) {
+        while (i < n && /[a-z]/i.test(code[i])) i++;
+        var tok = { type: 'regex', value: code.slice(start, i) };
+        tokens.push(tok); last = tok;
+        continue;
+      } else {
+        i = start;
+      }
+    }
+    if (/[A-Za-z0-9_$]/.test(c)) {
+      var start = i;
+      while (i < n && /[A-Za-z0-9_$]/.test(code[i])) i++;
+      var tok = { type: 'word', value: code.slice(start, i) };
+      tokens.push(tok); last = tok;
+      continue;
+    }
+    var tok = { type: 'punct', value: c };
+    tokens.push(tok); last = tok;
+    i++;
+  }
+  return tokens;
+}
+
+// NEW: collapse raw tokens into meaningful tokens, but remember whether
+// whitespace/a comment separated each token from the previous one in
+// the ORIGINAL source. This is the piece that was missing before.
+function meaningfulTokens(code) {
+  var raw = tokenize(code);
+  var out = [];
+  var hadSpace = false;
+  for (var i = 0; i < raw.length; i++) {
+    var t = raw[i];
+    if (t.type === 'space' || t.type === 'comment') { hadSpace = true; continue; }
+    out.push({ type: t.type, value: t.value, hadSpaceBefore: hadSpace });
+    hadSpace = false;
+  }
+  return out;
+}
+
+function needsSpace(a, b) {
+  if (a.type === 'word' && b.type === 'word') return true;
+  if (a.type === 'word' && (b.type === 'string' || b.type === 'template' || b.type === 'regex')) return true;
+  if ((a.type === 'string' || a.type === 'template' || a.type === 'regex') && b.type === 'word') return true;
+  if (a.type === 'punct' && b.type === 'punct' && b.hadSpaceBefore) {
+    // Only re-insert a space here if the SOURCE actually had one between
+    // these two punctuation characters. Otherwise tokens like && === ++ !!
+    // that were never separated in the source get shredded apart.
+    var risky = ['+', '-', '<', '>', '&', '|', '=', '!', '*', '/', '%', '^', '~', '?', ':'];
+    var aLast = a.value[a.value.length - 1], bFirst = b.value[0];
+    if (risky.indexOf(aLast) !== -1 && aLast === bFirst) return true;
+  }
+  return false;
+}
+
+function minifyJS(code) {
+  var tokens = meaningfulTokens(code);
+  var out = '', prev = null;
+  tokens.forEach(function (t) {
+    if (prev && needsSpace(prev, t)) out += ' ';
+    out += t.value;
+    prev = t;
+  });
+  return out;
+}
+
+function beautifyJS(code) {
+  var tokens = meaningfulTokens(code);
+  var indent = 0, parenDepth = 0;
+  var lines = [''];
+  var prev = null;
+
+  function pad(n) { return new Array(n + 1).join('  '); }
+  function push(str) { lines[lines.length - 1] += str; }
+  function breakLine() { lines.push(pad(indent)); }
+
+  for (var idx = 0; idx < tokens.length; idx++) {
+    var t = tokens[idx], val = t.value, next = tokens[idx + 1];
+
+    if (t.type === 'punct' && val === '{') {
+      if (prev) push(' ');
+      push('{');
+      indent++;
+      breakLine();
+    } else if (t.type === 'punct' && val === '}') {
+      indent = Math.max(0, indent - 1);
+      if (lines[lines.length - 1].trim() === '') {
+        lines[lines.length - 1] = pad(indent) + '}';
+      } else {
+        breakLine();
+        push('}');
+      }
+      var noBreakAfter = next && next.type === 'punct' && [')', ',', ';', ']'].indexOf(next.value) !== -1;
+      if (!noBreakAfter) breakLine();
+    } else if (t.type === 'punct' && val === '(') {
+      parenDepth++;
+      push('(');
+    } else if (t.type === 'punct' && val === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      push(')');
+    } else if (t.type === 'punct' && val === ';') {
+      push(';');
+      if (parenDepth === 0) breakLine();
+    } else if (t.type === 'punct' && val === ',') {
+      push(', ');
+    } else {
+      if (prev && needsSpace(prev, t)) push(' ');
+      push(val);
+    }
+    prev = t;
+  }
+
+  return lines
+    .filter(function (l, i) { return !(i === lines.length - 1 && l.trim() === ''); })
+    .map(function (l) { return l.replace(/[ \t]+$/, ''); })
+    .join('\n')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+}
+
+/* ── Format tab UI ── */
+function onFmtInput() {
+  var v = document.getElementById('fmt-input').value;
+  var stats = document.getElementById('fmt-stats');
+  if (v.length > 0) {
+    stats.style.display = 'flex';
+    document.getElementById('fmt-chars').textContent = v.length.toLocaleString();
+    document.getElementById('fmt-bytes').textContent = new Blob([v]).size.toLocaleString();
+  } else {
+    stats.style.display = 'none';
+  }
+}
+
+function showFmtResult(result, original) {
+  document.getElementById('fmt-output').textContent = result;
+  var rs = document.getElementById('fmt-result-stats');
+  rs.style.display = 'flex';
+  document.getElementById('fmt-out-chars').textContent = result.length.toLocaleString();
+  var delta = original.length ? Math.round((result.length / original.length - 1) * 100) : 0;
+  var deltaEl = document.getElementById('fmt-out-delta');
+  deltaEl.textContent = (delta > 0 ? '+' : '') + delta + '%';
+  deltaEl.style.color = delta < 0 ? 'var(--success)' : (delta > 0 ? 'var(--warn)' : 'var(--text)');
+}
+
+function doMinify() {
+  var raw = document.getElementById('fmt-input').value;
+  if (!raw.trim()) { showBadge('fmt-badge', 'Paste some JS first', 'err'); return; }
+  try {
+    var result = minifyJS(raw);
+    showFmtResult(result, raw);
+    showBadge('fmt-badge', '✓ Minified — ' + result.length.toLocaleString() + ' chars', 'ok');
+  } catch (e) {
+    showBadge('fmt-badge', 'Minify failed: ' + e.message, 'err');
+  }
+}
+
+function doBeautify() {
+  var raw = document.getElementById('fmt-input').value;
+  if (!raw.trim()) { showBadge('fmt-badge', 'Paste some JS first', 'err'); return; }
+  try {
+    var result = beautifyJS(raw);
+    showFmtResult(result, raw);
+    showBadge('fmt-badge', '✓ Beautified', 'ok');
+  } catch (e) {
+    showBadge('fmt-badge', 'Beautify failed: ' + e.message, 'err');
+  }
+}
+
+function doSyntaxCheck() {
+  var raw = document.getElementById('fmt-input').value;
+  if (!raw.trim()) { showBadge('fmt-badge', 'Paste some JS first', 'err'); return; }
+  try {
+    new Function(raw);
+    showBadge('fmt-badge', '✓ Syntax looks valid', 'ok');
+  } catch (e) {
+    showBadge('fmt-badge', 'Syntax error: ' + e.message, 'err');
+  }
+}
+
+function sendToEncode() {
+  var txt = document.getElementById('fmt-output').textContent;
+  if (!txt || txt === 'Result appears here…') { showBadge('fmt-badge', 'Minify or beautify first', 'err'); return; }
+  document.getElementById('enc-input').value = txt;
+  onEncInput();
+  switchTab('encode');
 }
 
 /* ── Encode tab ── */
@@ -537,10 +841,10 @@ function clearField() {
   }
 }
 
-function pasteInto(id) {
+function pasteInto(id, after) {
   navigator.clipboard.readText().then(function(txt) {
     document.getElementById(id).value = txt;
-    onEncInput();
+    if (typeof after === 'function') after(); else onEncInput();
   }).catch(function() {
     alert('Clipboard access denied. Please paste manually (Ctrl+V / Cmd+V).');
   });
