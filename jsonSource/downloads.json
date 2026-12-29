@@ -9,16 +9,16 @@
   },
   {
     "name": "Ahmos App",
-    "version": "7.7",
-    "released": "24-03-2026",
+    "version": "9.0",
+    "released": "25-12-2026",
     "description": "Automate many Wasl operations",
     "link32": "",
     "link64": ""
   },
   {
     "name": "Ahmos DataBase",
-    "version": "7.7",
-    "released": "24-03-2026",
+    "version": "9.0",
+    "released": "25-12-2026",
     "description": "Automate many System operations",
     "link32": "",
     "link64": ""
@@ -28,7 +28,7 @@
     "version": "4.6",
     "released": "14-01-2026",
     "description": "🔥 Excel Macros Just try it",
-    "link32": "https://www.mediafire.com/file/vtcc9pyubuj94vs/AhmosCodes_V4.6.rar/file",
-    "link64": "https://www.mediafire.com/file/vtcc9pyubuj94vs/AhmosCodes_V4.6.rar/file"
+    "link32": "",
+    "link64": ""
   }
 ]
